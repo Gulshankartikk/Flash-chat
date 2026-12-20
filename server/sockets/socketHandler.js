@@ -118,12 +118,10 @@ const initSocketIO = (io) => {
         }
       }
 
-      // Extract from Cookie header
+      // Extract from Cookie header (access token cookie only; never accept refresh tokens)
       if (!token && socket.handshake.headers.cookie) {
         const cookieHeader = socket.handshake.headers.cookie;
-        const match =
-          cookieHeader.match(/refreshToken=([^;]+)/) ||
-          cookieHeader.match(/token=([^;]+)/);
+        const match = cookieHeader.match(/(?:^|;\s*)token=([^;]+)/);
         if (match) token = match[1];
       }
 
@@ -131,21 +129,14 @@ const initSocketIO = (io) => {
         return next(new Error('Authentication required for socket connection.'));
       }
 
-      let decoded;
       const accessSecret = config.JWT_ACCESS_SECRET || config.JWT_SECRET;
-      const refreshSecret = config.JWT_REFRESH_SECRET || (config.JWT_SECRET + '_refresh');
-
-      try {
-        decoded = jwt.verify(token, accessSecret);
-      } catch (e1) {
-        try {
-          decoded = jwt.verify(token, refreshSecret);
-        } catch (e2) {
-          decoded = jwt.verify(token, config.JWT_SECRET);
-        }
+      const decoded = jwt.verify(token, accessSecret);
+      if (decoded?.type === 'refresh') {
+        return next(new Error('Refresh tokens cannot be used for socket authentication.'));
       }
 
-      const user = await User.findById(decoded.id)
+      const userIdFromToken = decoded.id || decoded.userId;
+      const user = await User.findById(userIdFromToken)
         .select('_id name username avatar isOnline lastSeen privacy pushSettings')
         .lean();
 
@@ -414,29 +405,52 @@ const initSocketIO = (io) => {
     // -------------------------------------------------------------------------
     // Event: typing:start & typing:stop (Volatile emits)
     // -------------------------------------------------------------------------
-    socket.on('typing:start', ({ conversationId } = {}) => {
-      if (!conversationId) return;
-      socket.to(`conv:${conversationId}`).volatile.emit('typing', {
-        conversationId,
-        userId,
-        userName: socket.user.name || socket.user.username,
-        isTyping: true
-      });
+    const isAuthorizedConversationMember = async (conversationId) => {
+      if (!conversationId) return false;
+      const convIdStr = String(conversationId);
+      if (socket.rooms.has(`conv:${convIdStr}`)) return true;
+      return chatService.isMember(convIdStr, userId);
+    };
+
+    socket.on('typing:start', async ({ conversationId } = {}) => {
+      try {
+        if (!conversationId) return;
+        if (!(await isAuthorizedConversationMember(conversationId))) {
+          recordViolation(socket);
+          return;
+        }
+        socket.to(`conv:${conversationId}`).volatile.emit('typing', {
+          conversationId,
+          userId,
+          userName: socket.user.name || socket.user.username,
+          isTyping: true
+        });
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Socket typing:start error');
+      }
     });
 
-    socket.on('typing:stop', ({ conversationId } = {}) => {
-      if (!conversationId) return;
-      socket.to(`conv:${conversationId}`).volatile.emit('typing', {
-        conversationId,
-        userId,
-        isTyping: false
-      });
+    socket.on('typing:stop', async ({ conversationId } = {}) => {
+      try {
+        if (!conversationId) return;
+        if (!(await isAuthorizedConversationMember(conversationId))) {
+          recordViolation(socket);
+          return;
+        }
+        socket.to(`conv:${conversationId}`).volatile.emit('typing', {
+          conversationId,
+          userId,
+          isTyping: false
+        });
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Socket typing:stop error');
+      }
     });
 
     // -------------------------------------------------------------------------
     // Event: message:edit
     // -------------------------------------------------------------------------
-    socket.on('message:edit', async ({ conversationId, messageId, text } = {}, ack) => {
+    socket.on('message:edit', async ({ messageId, text } = {}, ack) => {
       try {
         if (!messageId || !text) {
           recordViolation(socket);
@@ -444,7 +458,8 @@ const initSocketIO = (io) => {
           return;
         }
         const updated = await chatService.editMessage(userId, messageId, text);
-        io.to(`conv:${conversationId}`).emit('message:updated', updated);
+        const targetConvId = String(updated.conversation?._id || updated.conversation);
+        io.to(`conv:${targetConvId}`).emit('message:updated', updated);
         if (ack) ack({ success: true, message: updated });
       } catch (err) {
         if (ack) ack({ success: false, message: err.message });
@@ -454,7 +469,7 @@ const initSocketIO = (io) => {
     // -------------------------------------------------------------------------
     // Event: message:delete
     // -------------------------------------------------------------------------
-    socket.on('message:delete', async ({ conversationId, messageId, scope } = {}, ack) => {
+    socket.on('message:delete', async ({ messageId, scope } = {}, ack) => {
       try {
         if (!messageId) {
           recordViolation(socket);
@@ -463,8 +478,9 @@ const initSocketIO = (io) => {
         }
         const result = await chatService.deleteMessage(userId, messageId, scope);
         if (scope === 'everyone') {
-          io.to(`conv:${conversationId}`).emit('message:deleted', {
-            conversationId,
+          const targetConvId = String(result.conversationId);
+          io.to(`conv:${targetConvId}`).emit('message:deleted', {
+            conversationId: targetConvId,
             messageId
           });
         }
@@ -477,7 +493,7 @@ const initSocketIO = (io) => {
     // -------------------------------------------------------------------------
     // Event: message:react
     // -------------------------------------------------------------------------
-    socket.on('message:react', async ({ conversationId, messageId, emoji } = {}, ack) => {
+    socket.on('message:react', async ({ messageId, emoji } = {}, ack) => {
       try {
         if (!messageId || !emoji) {
           recordViolation(socket);
@@ -485,7 +501,8 @@ const initSocketIO = (io) => {
           return;
         }
         const updated = await chatService.reactToMessage(userId, messageId, emoji);
-        io.to(`conv:${conversationId}`).emit('message:updated', updated);
+        const targetConvId = String(updated.conversation?._id || updated.conversation);
+        io.to(`conv:${targetConvId}`).emit('message:updated', updated);
         if (ack) ack({ success: true, message: updated });
       } catch (err) {
         if (ack) ack({ success: false, message: err.message });

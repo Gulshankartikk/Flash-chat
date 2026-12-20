@@ -49,54 +49,8 @@ const server = http.createServer(app);
 // Trust reverse proxies (Render, Cloudflare, Vercel, AWS ALB) for correct client IP & HTTPS detection
 app.set('trust proxy', 1);
 
-// Parse allowed client origins from environment with local dev fallbacks
-const getAllowedOrigins = () => {
-  const configured = (config.CLIENT_URL || '')
-    .split(',')
-    .map((u) => u.trim())
-    .filter(Boolean);
-
-  const localDefaults = [
-    'http://localhost:5173',
-    'http://localhost:3000',
-    'http://localhost:5000',
-    'http://127.0.0.1:5173',
-    'http://127.0.0.1:3000',
-    'http://127.0.0.1:5000'
-  ];
-
-  return Array.from(new Set([...configured, ...localDefaults]));
-};
-
-const isOriginAllowed = (origin) => {
-  if (!origin) return true; // Allow mobile apps, curl, server-to-server health checks
-
-  const allowed = getAllowedOrigins().map((u) => {
-    try {
-      return new URL(u).origin;
-    } catch (_) {
-      return u;
-    }
-  });
-
-  try {
-    const originUrl = new URL(origin);
-    if (allowed.includes(originUrl.origin)) {
-      return true;
-    }
-    // Automatically allow Vercel preview & production deployments
-    if (originUrl.hostname.endsWith('.vercel.app')) {
-      return true;
-    }
-    // Allow Render deployments
-    if (originUrl.hostname.endsWith('.onrender.com')) {
-      return true;
-    }
-  } catch (_) {
-    return false;
-  }
-  return false;
-};
+// Parse allowed client origins from environment (local dev fallbacks only outside production)
+const { getAllowedOrigins, isOriginAllowed } = require('./config/cors');
 
 // Initialize Socket.IO with perMessageDeflate tuning and CORS
 const io = new Server(server, {

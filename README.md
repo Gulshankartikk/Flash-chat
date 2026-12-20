@@ -101,7 +101,7 @@ graph TD
 
 ## 3. Prerequisites
 
-- **Node.js**: `v18.x` or `v20.x` LTS
+- **Node.js**: `v24.x` LTS (recommended; Node.js 18 and 20 are end-of-life)
 - **npm**: `v9.x` or higher
 - **MongoDB**: Local MongoDB instance running on `mongodb://localhost:27017` or MongoDB Atlas URI
 - **Redis (Optional)**: If you plan to scale Socket.IO across multiple server instances (standalone mode runs in-memory with zero extra dependencies)
@@ -154,14 +154,17 @@ npm start
 | `NODE_ENV` | No | `development` | Environment mode (`development`, `production`, `test`) |
 | `PORT` | No | `5000` | HTTP & WebSocket server port |
 | `MONGO_URI` | **Yes** | `mongodb://localhost:27017/flashchat` | Connection URI for MongoDB |
-| `JWT_SECRET` | **Yes** | — | Cryptographic secret for signing JWT cookies (min 16 chars) |
-| `CLIENT_URL` | No | `http://localhost:5173` | Allowed CORS origin and redirect target |
+| `JWT_ACCESS_SECRET` | **Yes** | — | Cryptographic secret for signing 15m access tokens (min 32 chars) |
+| `JWT_REFRESH_SECRET` | **Yes** | — | Cryptographic secret for signing 7d refresh tokens (min 32 chars) |
+| `CLIENT_URL` | No | `http://localhost:5173` | Comma-separated exact allowed CORS/CSRF origins (strictly enforced in production) |
 | `GOOGLE_CLIENT_ID` | Optional | `""` | Google Cloud OAuth 2.0 Web Client ID |
 | `GOOGLE_CLIENT_SECRET` | Optional | `""` | Google Cloud OAuth 2.0 Web Client Secret |
 | `GOOGLE_REDIRECT_URI` | Optional | `http://localhost:5000/api/auth/google/callback` | Authorized redirect URI for Google OAuth |
-| `GMAIL_USER` | Optional | `""` | Gmail address for sending system emails |
-| `GMAIL_REFRESH_TOKEN`| Optional | `""` | OAuth2 Refresh Token for Gmail SMTP |
-| `GMAIL_APP_PASSWORD` | Optional | `""` | 16-character Google App Password (fallback) |
+| `SMTP_HOST` | Optional | `smtp.gmail.com` | SMTP server host for transactional and OTP emails |
+| `SMTP_PORT` | Optional | `587` | SMTP server port |
+| `SMTP_USER` | Optional | `""` | SMTP username / email address (legacy `GMAIL_USER` alias supported) |
+| `SMTP_PASS` | Optional | `""` | SMTP password / app password (legacy `GMAIL_APP_PASSWORD` alias supported) |
+| `MAIL_FROM` | Optional | `Flash Chat <no-reply@flashchat.io>` | Sender display name and address |
 | `LOG_LEVEL` | No | `info` | Pino log level (`fatal`, `error`, `warn`, `info`, `debug`, `trace`) |
 | `REDIS_URL` | Optional | `""` | Redis connection URI for caching and socket adapter |
 
@@ -468,7 +471,11 @@ For complete step-by-step instructions on deploying the client to **Vercel**, pe
 
 ## 11. Security Notes
 
-- **httpOnly Cookies**: JWTs are stored in cookies inaccessible to JavaScript, protecting against XSS token harvesting.
+- **httpOnly Cookies & Access/Refresh Separation**: Refresh tokens are stored in `httpOnly` cookies; Socket.IO handshakes accept short-lived access tokens (`type: 'access'`) only and reject refresh tokens.
+- **Conversation & Socket Authorization**: All message actions (`markDelivered`, `markRead`, `editMessage`, `deleteMessage`, `reactToMessage`, `toggleStar`) verify conversation membership, and Socket.IO broadcasts derive room targets from authoritative database records rather than client-supplied IDs.
+- **Backup Integrity**: `restoreChatBackup` enforces a 5,000-message cap and rejects unverified messages attributed to another sender.
+- **Strict Production CORS/CSRF & Secrets**: In `production`, CORS/CSRF checks enforce exact `CLIENT_URL` origins (no wildcard subdomains or localhost fallbacks), and `docker-compose.prod.yml` requires explicit `MONGO_*` and `REDIS_*` credentials with no hardcoded defaults.
+- **Encryption Scope**: Pocket Vault items use browser-side `AES-GCM-256` (`PBKDF2`), whereas standard chat messages are stored server-side to support search and Flash AI features.
 - **MongoDB Sanitization**: `express-mongo-sanitize` strips `$` and `.` operators from request bodies to neutralize NoSQL injection.
 - **Rate Limiting**: Protects against brute-force attacks on auth endpoints and prevents email spamming.
 - **MIME & File Verification**: File uploads are restricted to trusted media formats and capped at 10MB.

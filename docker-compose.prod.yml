@@ -5,7 +5,7 @@ services:
     image: redis:7-alpine
     container_name: flash-chat-redis-prod
     restart: unless-stopped
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redispassword123}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production}
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
@@ -13,7 +13,7 @@ services:
     networks:
       - flash_internal
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redispassword123}", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production}", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -28,8 +28,8 @@ services:
     container_name: flash-chat-db-prod
     restart: unless-stopped
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-flashadmin}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-flashsecurepass123}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?MONGO_INITDB_ROOT_USERNAME must be set in production}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?MONGO_INITDB_ROOT_PASSWORD must be set in production}
       MONGO_INITDB_DATABASE: flashchat
     ports:
       - "127.0.0.1:27017:27017"
@@ -58,9 +58,9 @@ services:
     environment:
       - PORT=5000
       - NODE_ENV=production
-      - MONGO_URI=${MONGO_URI:-mongodb://flashadmin:flashsecurepass123@mongo:27017/flashchat?authSource=admin}
-      - REDIS_URL=${REDIS_URL:-redis://:redispassword123@redis:6379}
-      - CLIENT_URL=${CLIENT_URL:-https://flashchat.app}
+      - MONGO_URI=${MONGO_URI:?MONGO_URI must be set in production}
+      - REDIS_URL=${REDIS_URL:?REDIS_URL must be set in production}
+      - CLIENT_URL=${CLIENT_URL:?CLIENT_URL must be set in production}
     env_file:
       - ./server/.env
     depends_on:

@@ -242,9 +242,36 @@ class ChatService {
   }
 
   /**
+   * Assert that a user is a member of a conversation
+   */
+  async assertConversationMember(conversationId, userId) {
+    const isMember = await this.isMember(conversationId, userId);
+    if (!isMember) {
+      throw new Error('You are not a member of this conversation.');
+    }
+  }
+
+  /**
+   * Fetch a message and verify the user belongs to its conversation
+   */
+  async getAuthorizedMessage(userId, messageId) {
+    if (!messageId || !mongoose.Types.ObjectId.isValid(messageId)) {
+      throw new Error('Message not found.');
+    }
+    const message = await Message.findById(messageId);
+    if (!message) {
+      throw new Error('Message not found.');
+    }
+    await this.assertConversationMember(message.conversation, userId);
+    return message;
+  }
+
+  /**
    * Mark messages as delivered for a user
    */
   async markDelivered(userId, conversationId, messageId) {
+    await this.assertConversationMember(conversationId, userId);
+
     const query = {
       conversation: conversationId,
       sender: { $ne: userId },
@@ -263,6 +290,8 @@ class ChatService {
    * Mark messages as read up to a message
    */
   async markRead(userId, conversationId, upToMessageId) {
+    await this.assertConversationMember(conversationId, userId);
+
     const conversation = await Conversation.findById(conversationId);
     if (!conversation) return;
 
@@ -502,8 +531,7 @@ class ChatService {
    * Edit message content (within 15 minutes limit)
    */
   async editMessage(userId, messageId, newText) {
-    const message = await Message.findById(messageId);
-    if (!message) throw new Error('Message not found.');
+    const message = await this.getAuthorizedMessage(userId, messageId);
     if (String(message.sender) !== String(userId)) {
       throw new Error('You can only edit your own messages.');
     }
@@ -528,8 +556,7 @@ class ChatService {
    * Delete message (scope: 'me' | 'everyone')
    */
   async deleteMessage(userId, messageId, scope = 'me') {
-    const message = await Message.findById(messageId);
-    if (!message) throw new Error('Message not found.');
+    const message = await this.getAuthorizedMessage(userId, messageId);
 
     if (scope === 'everyone') {
       if (String(message.sender) !== String(userId)) {
@@ -553,8 +580,7 @@ class ChatService {
    * React to message with emoji
    */
   async reactToMessage(userId, messageId, emoji) {
-    const message = await Message.findById(messageId);
-    if (!message) throw new Error('Message not found.');
+    const message = await this.getAuthorizedMessage(userId, messageId);
 
     const existingIndex = message.reactions.findIndex(
       (r) => String(r.user) === String(userId)
@@ -583,8 +609,7 @@ class ChatService {
    * Star / Unstar message
    */
   async toggleStar(userId, messageId) {
-    const message = await Message.findById(messageId);
-    if (!message) throw new Error('Message not found.');
+    const message = await this.getAuthorizedMessage(userId, messageId);
 
     const index = message.starredBy.indexOf(userId);
     let isStarred = false;
@@ -1179,15 +1204,20 @@ class ChatService {
       throw new Error('Invalid backup data format.');
     }
 
-    const conversationId = backupData.conversationId;
-    const isMember = await this.isMember(conversationId, userId);
-    if (!isMember) {
-      throw new Error('You are not a member of this conversation.');
+    if (backupData.messages.length > 5000) {
+      throw new Error('Backup exceeds maximum allowed message limit (5000).');
     }
+
+    const conversationId = backupData.conversationId;
+    await this.assertConversationMember(conversationId, userId);
+
+    const allowedTypes = new Set([
+      'text', 'image', 'video', 'audio', 'file', 'location', 'poll', 'contact', 'system'
+    ]);
 
     let restoredCount = 0;
     for (const msg of backupData.messages) {
-      if (!msg.text && (!msg.media || msg.media.length === 0) && !msg.poll && !msg.location) {
+      if (!msg || (!msg.text && (!msg.media || msg.media.length === 0) && !msg.poll && !msg.location)) {
         continue;
       }
 
@@ -1200,12 +1230,17 @@ class ChatService {
       });
 
       if (!existing) {
+        if (msg.sender?._id && String(msg.sender._id) !== String(userId)) {
+          throw new Error('Cannot restore unverified messages attributed to another sender.');
+        }
+
+        const safeType = allowedTypes.has(msg.type) ? msg.type : 'text';
         await Message.create({
           conversation: conversationId,
           chatId: conversationId,
-          sender: mongoose.isValidObjectId(msg.sender?._id) ? msg.sender._id : userId,
-          type: msg.type || 'text',
-          text: msg.text || '',
+          sender: userId,
+          type: safeType,
+          text: typeof msg.text === 'string' ? msg.text : '',
           media: Array.isArray(msg.media) ? msg.media : [],
           location: msg.location || undefined,
           poll: msg.poll || undefined,

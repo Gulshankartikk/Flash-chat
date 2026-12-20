@@ -19,7 +19,7 @@ class AuthService {
    */
   generateAccessToken(userId) {
     const secret = config.JWT_ACCESS_SECRET || config.JWT_SECRET;
-    return jwt.sign({ id: userId }, secret, {
+    return jwt.sign({ id: userId, type: 'access' }, secret, {
       expiresIn: '15m'
     });
   }
@@ -31,7 +31,7 @@ class AuthService {
    */
   generateRefreshToken(userId) {
     const secret = config.JWT_REFRESH_SECRET || (config.JWT_SECRET + '_refresh');
-    return jwt.sign({ id: userId }, secret, {
+    return jwt.sign({ id: userId, type: 'refresh' }, secret, {
       expiresIn: '7d'
     });
   }
