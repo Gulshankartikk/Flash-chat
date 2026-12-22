@@ -180,6 +180,7 @@ const ReelCard = ({
   const [likesCount, setLikesCount] = useState(reel.likesCount || 0);
   const [isSaved, setIsSaved] = useState(Boolean(reel.isSaved));
   const [isFollowing, setIsFollowing] = useState(Boolean(reel.author?.isFollowing));
+  const [isCaptionExpanded, setIsCaptionExpanded] = useState(false);
   const isMe = String(reel.author?._id) === String(currentUserId);
   const { saveToPocket } = useSaveToPocket();
 
