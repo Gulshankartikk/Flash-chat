@@ -20,11 +20,14 @@ class AuthService {
    * @param {string} userId
    * @returns {string}
    */
-  generateAccessToken(userId) {
-    return jwt.sign({ id: userId, type: 'access' }, config.JWT_ACCESS_SECRET, {
+  generateAccessToken(userId, sessionId = null) {
+    const payload = { id: userId, type: 'access' };
+    if (sessionId) payload.sid = sessionId;
+    return jwt.sign(payload, config.JWT_ACCESS_SECRET, {
       expiresIn: '15m',
       issuer: JWT_ISSUER,
-      audience: JWT_AUDIENCE
+      audience: JWT_AUDIENCE,
+      jwtid: crypto.randomUUID()
     });
   }
 
@@ -33,11 +36,14 @@ class AuthService {
    * @param {string} userId
    * @returns {string}
    */
-  generateRefreshToken(userId) {
-    return jwt.sign({ id: userId, type: 'refresh' }, config.JWT_REFRESH_SECRET, {
+  generateRefreshToken(userId, sessionId = null) {
+    const payload = { id: userId, type: 'refresh' };
+    if (sessionId) payload.sid = sessionId;
+    return jwt.sign(payload, config.JWT_REFRESH_SECRET, {
       expiresIn: '7d',
       issuer: JWT_ISSUER,
-      audience: JWT_AUDIENCE
+      audience: JWT_AUDIENCE,
+      jwtid: crypto.randomUUID()
     });
   }
 

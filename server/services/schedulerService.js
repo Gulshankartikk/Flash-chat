@@ -24,15 +24,31 @@ const stopScheduler = () => {
 const dispatchDueMessages = async () => {
   try {
     const now = new Date();
-    const dueMessages = await ScheduledMessage.find({
-      status: 'pending',
-      scheduledFor: { $lte: now }
-    }).limit(50);
+    const staleThreshold = new Date(now.getTime() - 2 * 60 * 1000); // Reclaim stuck jobs after 2m
+    const maxBatch = 50;
 
-    for (const scheduled of dueMessages) {
+    for (let i = 0; i < maxBatch; i++) {
+      // Atomically claim one due job so competing server instances never send duplicates
+      const scheduled = await ScheduledMessage.findOneAndUpdate(
+        {
+          $or: [
+            { status: 'pending', scheduledFor: { $lte: now } },
+            { status: 'processing', claimedAt: { $lte: staleThreshold } }
+          ]
+        },
+        {
+          $set: { status: 'processing', claimedAt: now },
+          $inc: { attempts: 1 }
+        },
+        { new: true }
+      );
+
+      if (!scheduled) break;
+
       try {
         const payload = {
           conversationId: scheduled.conversation.toString(),
+          clientId: `scheduled_${scheduled._id}`,
           type: scheduled.type,
           text: scheduled.text,
           media: scheduled.media,
@@ -43,8 +59,10 @@ const dispatchDueMessages = async () => {
 
         const sentMessage = await chatService.sendMessage(scheduled.sender, payload);
 
-        scheduled.status = 'sent';
-        await scheduled.save();
+        await ScheduledMessage.updateOne(
+          { _id: scheduled._id },
+          { $set: { status: 'sent', lastError: '' } }
+        );
 
         if (ioInstance) {
           ioInstance.to(`conv:${scheduled.conversation}`).emit('message:new', sentMessage);
@@ -68,8 +86,11 @@ const dispatchDueMessages = async () => {
         }
       } catch (err) {
         logger.error({ err: err.message, scheduledId: scheduled._id }, 'Failed to dispatch scheduled message');
-        scheduled.status = 'cancelled';
-        await scheduled.save();
+        const nextStatus = (scheduled.attempts || 1) >= 3 ? 'failed' : 'pending';
+        await ScheduledMessage.updateOne(
+          { _id: scheduled._id },
+          { $set: { status: nextStatus, lastError: err.message } }
+        );
       }
     }
   } catch (error) {

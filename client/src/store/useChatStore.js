@@ -666,6 +666,9 @@ export const useChatStore = create((set, get) => ({
     socket.off('presence:update');
     socket.off('users:online_list');
     socket.off('conversation:updated');
+    socket.off('conversation:removed');
+    socket.off('pending:delivered');
+    socket.off('conversation:request');
     socket.off('user:updated');
 
     // Reconnection and online sync
@@ -920,6 +923,28 @@ export const useChatStore = create((set, get) => ({
     socket.on('conversation:updated', () => {
       get().fetchConversations();
       get().fetchPendingConversations();
+    });
+
+    // Removed from group / left group on another device
+    socket.on('conversation:removed', ({ conversationId } = {}) => {
+      if (!conversationId) return;
+      const targetId = String(conversationId);
+      set((state) => {
+        const nextConversations = (state.conversations || []).filter(
+          (c) => String(c._id) !== targetId
+        );
+        const nextActive =
+          state.activeConversation && String(state.activeConversation._id) === targetId
+            ? null
+            : state.activeConversation;
+        const nextMessages = { ...(state.messagesByConv || {}) };
+        delete nextMessages[targetId];
+        return {
+          conversations: nextConversations,
+          activeConversation: nextActive,
+          messagesByConv: nextMessages
+        };
+      });
     });
 
     // Message request or pending delivered

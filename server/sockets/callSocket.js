@@ -1,8 +1,28 @@
+const mongoose = require('mongoose');
 const callService = require('../services/callService');
 const notificationService = require('../services/notificationService');
 const Conversation = require('../models/Conversation');
 const Call = require('../models/Call');
 const logger = require('../utils/logger');
+
+/**
+ * Verify that userId (and optional targetUserId) are authorized participants of callId.
+ */
+const verifyCallParticipant = async (callId, userId, targetUserId = null) => {
+  if (!callId || !mongoose.Types.ObjectId.isValid(callId)) return null;
+  const call = await Call.findById(callId).select('caller participants status type conversation').lean();
+  if (!call) return null;
+
+  const isMember = (uid) => {
+    const s = String(uid);
+    if (String(call.caller) === s) return true;
+    return (call.participants || []).some((p) => String(p.user) === s);
+  };
+
+  if (!isMember(userId)) return null;
+  if (targetUserId && !isMember(targetUserId)) return null;
+  return call;
+};
 
 // Store active ring timeouts: callId -> timeoutId
 const ringTimeouts = new Map();
@@ -280,6 +300,10 @@ const registerCallHandlers = (io, socket, { onlineUserSockets }) => {
       }
 
       const call = await Call.findById(callId);
+      if (call && String(call.caller) !== String(userId)) {
+        if (ack) ack({ success: false, message: 'Only the caller can cancel this call.' });
+        return;
+      }
       if (call && call.status === 'ringing') {
         await callService.endCall(callId, userId, 'canceled');
         socket.to(`call:${callId}`).emit('call:ended', {
@@ -346,8 +370,10 @@ const registerCallHandlers = (io, socket, { onlineUserSockets }) => {
   // ---------------------------------------------------------------------------
   // 6. WebRTC Mesh Signaling: call:offer
   // ---------------------------------------------------------------------------
-  socket.on('call:offer', ({ callId, toUserId, sdp }) => {
-    if (!toUserId || !sdp) return;
+  socket.on('call:offer', async ({ callId, toUserId, sdp }) => {
+    if (!callId || !toUserId || !sdp) return;
+    const call = await verifyCallParticipant(callId, userId, toUserId);
+    if (!call || call.status === 'ended') return;
     io.to(`user:${toUserId}`).emit('call:offer', {
       callId,
       fromUserId: userId,
@@ -358,8 +384,10 @@ const registerCallHandlers = (io, socket, { onlineUserSockets }) => {
   // ---------------------------------------------------------------------------
   // 7. WebRTC Mesh Signaling: call:answer
   // ---------------------------------------------------------------------------
-  socket.on('call:answer', ({ callId, toUserId, sdp }) => {
-    if (!toUserId || !sdp) return;
+  socket.on('call:answer', async ({ callId, toUserId, sdp }) => {
+    if (!callId || !toUserId || !sdp) return;
+    const call = await verifyCallParticipant(callId, userId, toUserId);
+    if (!call || call.status === 'ended') return;
     io.to(`user:${toUserId}`).emit('call:answer', {
       callId,
       fromUserId: userId,
@@ -370,8 +398,10 @@ const registerCallHandlers = (io, socket, { onlineUserSockets }) => {
   // ---------------------------------------------------------------------------
   // 8. WebRTC Mesh Signaling: call:ice
   // ---------------------------------------------------------------------------
-  socket.on('call:ice', ({ callId, toUserId, candidate }) => {
-    if (!toUserId || !candidate) return;
+  socket.on('call:ice', async ({ callId, toUserId, candidate }) => {
+    if (!callId || !toUserId || !candidate) return;
+    const call = await verifyCallParticipant(callId, userId, toUserId);
+    if (!call || call.status === 'ended') return;
     io.to(`user:${toUserId}`).emit('call:ice', {
       callId,
       fromUserId: userId,
@@ -382,8 +412,10 @@ const registerCallHandlers = (io, socket, { onlineUserSockets }) => {
   // ---------------------------------------------------------------------------
   // 9. Call Track Toggle (Mute mic, camera toggle)
   // ---------------------------------------------------------------------------
-  socket.on('call:toggle', ({ callId, audio, video }) => {
+  socket.on('call:toggle', async ({ callId, audio, video }) => {
     if (!callId) return;
+    const call = await verifyCallParticipant(callId, userId);
+    if (!call || call.status === 'ended') return;
     socket.to(`call:${callId}`).emit('call:peer-toggle', {
       callId,
       fromUserId: userId,
@@ -398,6 +430,8 @@ const registerCallHandlers = (io, socket, { onlineUserSockets }) => {
   socket.on('call:switch-to-video', async ({ callId }) => {
     if (!callId) return;
     try {
+      const call = await verifyCallParticipant(callId, userId);
+      if (!call || call.status === 'ended') return;
       await Call.findByIdAndUpdate(callId, { type: 'video' });
       io.to(`call:${callId}`).emit('call:switch-to-video', {
         callId,

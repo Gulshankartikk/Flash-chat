@@ -46,9 +46,21 @@ const scheduledMessageSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['pending', 'sent', 'cancelled'],
+      enum: ['pending', 'processing', 'sent', 'failed', 'cancelled'],
       default: 'pending',
       index: true
+    },
+    claimedAt: {
+      type: Date,
+      default: null
+    },
+    attempts: {
+      type: Number,
+      default: 0
+    },
+    lastError: {
+      type: String,
+      default: ''
     }
   },
   {

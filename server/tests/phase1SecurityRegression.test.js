@@ -15,7 +15,8 @@ const chatService = require('../services/chatService');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
-const { initSocketIO } = require('../sockets/socketHandler');
+const { initSocketIO, revokeUserFromConversationRoom } = require('../sockets/socketHandler');
+const Block = require('../models/Block');
 
 let passed = 0;
 let failed = 0;
@@ -295,6 +296,106 @@ async function main() {
       assert.strictEqual(content.includes('redispassword123'), false);
       assert.strictEqual(content.includes('flashsecurepass123'), false);
       assert.strictEqual(content.includes(':-flashadmin'), false);
+    });
+
+    // -----------------------------------------------------------------
+    // Phase 2 Hardening Checks (Unique JTI, Reply Isolation, Block, TURN)
+    // -----------------------------------------------------------------
+    console.log('\n[Phase 2] Token Uniqueness, Reply Isolation, Block Enforcement & TURN');
+
+    await runTest('Same-second refresh and access tokens always have unique jti values', async () => {
+      const rt1 = authService.generateRefreshToken(userA);
+      const rt2 = authService.generateRefreshToken(userA);
+      assert.notStrictEqual(rt1, rt2);
+      const d1 = jwt.decode(rt1);
+      const d2 = jwt.decode(rt2);
+      assert.ok(d1.jti && d2.jti);
+      assert.notStrictEqual(d1.jti, d2.jti);
+      assert.strictEqual(d1.iss, 'flash-chat');
+      assert.strictEqual(d1.aud, 'flash-chat-api');
+      assert.throws(() => authService.verifyAccessToken(rt1));
+      assert.throws(() => authService.verifyRefreshToken(authService.generateAccessToken(userA)));
+    });
+
+    await runTest('sendMessage rejects cross-conversation replyTo references', async () => {
+      const otherConvId = new mongoose.Types.ObjectId().toString();
+      const foreignReplyId = new mongoose.Types.ObjectId().toString();
+      const origFindOne = Conversation.findOne;
+      const origBlockExists = Block.exists;
+      const origMsgFindByIdInner = Message.findById;
+
+      Conversation.findOne = async () => ({
+        _id: convId,
+        type: 'group',
+        members: [{ user: userA, role: 'member' }]
+      });
+      Block.exists = async () => null;
+      Message.findById = (id) => ({
+        select: async () => (String(id) === foreignReplyId ? { _id: foreignReplyId, conversation: otherConvId } : null)
+      });
+
+      try {
+        await assert.rejects(
+          () => chatService.sendMessage(userA, { conversationId: convId, text: 'hi', replyTo: foreignReplyId }),
+          /does not belong to this conversation/i
+        );
+      } finally {
+        Conversation.findOne = origFindOne;
+        Block.exists = origBlockExists;
+        Message.findById = origMsgFindByIdInner;
+      }
+    });
+
+    await runTest('sendMessage rejects messages in blocked direct conversations', async () => {
+      const origFindOne = Conversation.findOne;
+      const origBlockExists = Block.exists;
+
+      Conversation.findOne = async () => ({
+        _id: convId,
+        type: 'direct',
+        members: [{ user: userA }, { user: userB }]
+      });
+      Block.exists = async () => ({ _id: 'block-1' });
+
+      try {
+        await assert.rejects(
+          () => chatService.sendMessage(userA, { conversationId: convId, text: 'blocked msg' }),
+          /blocked user/i
+        );
+      } finally {
+        Conversation.findOne = origFindOne;
+        Block.exists = origBlockExists;
+      }
+    });
+
+    await runTest('revokeUserFromConversationRoom evicts sockets and emits conversation:removed', async () => {
+      const leftRooms = [];
+      const events = [];
+      const mockIo = {
+        use: () => {},
+        on: () => {},
+        in: (room) => ({
+          socketsLeave: (target) => leftRooms.push({ room, target })
+        }),
+        to: (room) => ({
+          emit: (ev, payload) => events.push({ room, ev, payload })
+        })
+      };
+      initSocketIO(mockIo);
+      revokeUserFromConversationRoom(userB, convId);
+      assert.strictEqual(leftRooms.length, 1);
+      assert.strictEqual(leftRooms[0].room, `user:${userB}`);
+      assert.strictEqual(leftRooms[0].target, `conv:${convId}`);
+      assert.strictEqual(events.length, 1);
+      assert.strictEqual(events[0].ev, 'conversation:removed');
+      assert.strictEqual(events[0].payload.conversationId, convId);
+    });
+
+    await runTest('infra/turnserver.conf contains no hardcoded TURN password or static secret', async () => {
+      const turnPath = path.resolve(__dirname, '../../infra/turnserver.conf');
+      const content = fs.readFileSync(turnPath, 'utf8');
+      assert.strictEqual(content.includes('flashchatpassword123'), false);
+      assert.strictEqual(content.includes('flashchat_coturn_static_auth_secret_2026'), false);
     });
   } finally {
     Conversation.findOne = origConvFindOne;

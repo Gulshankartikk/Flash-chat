@@ -70,48 +70,90 @@ const linkPreviewService = {
       logger.warn({ err: e.message }, 'Failed reading preview from Redis cache');
     }
 
-    // 3. Fetch with 5-second timeout & AbortController
+    // 3. Fetch with 5-second timeout, manual redirect validation (max 5 hops), & streaming 1MB cap
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const MAX_REDIRECTS = 5;
+    const MAX_BYTES = 1024 * 1024; // 1 MB
 
     let html = '';
     try {
-      const response = await fetch(parsedUrl, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (FlashChat LinkPreviewBot/1.0; +https://flashchat.app)',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-        },
-        redirect: 'follow'
-      });
+      let currentUrl = parsedUrl;
+      let response = null;
+
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        response = await fetch(currentUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (FlashChat LinkPreviewBot/1.0; +https://flashchat.app)',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+          },
+          redirect: 'manual'
+        });
+
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          if (!location) {
+            break;
+          }
+          if (hop === MAX_REDIRECTS) {
+            throw new Error('Too many redirects while fetching link preview.');
+          }
+          const nextUrl = new URL(location, currentUrl).toString();
+          currentUrl = await validateSafeUrl(nextUrl);
+          continue;
+        }
+        break;
+      }
 
       clearTimeout(timeoutId);
-
-      // Verify the final redirected URL is also safe from SSRF!
-      if (response.url && response.url !== validUrl) {
-        await validateSafeUrl(response.url);
-      }
 
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
         // Not HTML, return generic info
         const simpleResult = {
-          title: parsedUrl.hostname,
+          title: currentUrl.hostname,
           description: '',
           image: '',
-          favicon: `${parsedUrl.origin}/favicon.ico`,
-          siteName: parsedUrl.hostname,
+          favicon: `${currentUrl.origin}/favicon.ico`,
+          siteName: currentUrl.hostname,
           url: validUrl
         };
         await redisService.set(cacheKey, simpleResult, 'EX', 86400);
         return simpleResult;
       }
 
-      // Read at most 1MB of the response
-      const buffer = await response.arrayBuffer();
-      const maxBytes = 1024 * 1024; // 1 MB
-      const sliced = buffer.byteLength > maxBytes ? buffer.slice(0, maxBytes) : buffer;
-      html = new TextDecoder('utf-8').decode(sliced);
+      // Stream response body and abort once MAX_BYTES is reached
+      const chunks = [];
+      let receivedBytes = 0;
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        while (receivedBytes < MAX_BYTES) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const remaining = MAX_BYTES - receivedBytes;
+          const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          chunks.push(chunk);
+          receivedBytes += chunk.byteLength;
+          if (receivedBytes >= MAX_BYTES) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+        }
+      } else {
+        const buffer = await response.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        chunks.push(bytes.byteLength > MAX_BYTES ? bytes.subarray(0, MAX_BYTES) : bytes);
+        receivedBytes = chunks[0].byteLength;
+      }
+
+      const merged = new Uint8Array(receivedBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      html = new TextDecoder('utf-8').decode(merged);
     } catch (fetchErr) {
       clearTimeout(timeoutId);
       if (fetchErr.name === 'AbortError') {
