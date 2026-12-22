@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { RefreshCw, X, Sparkles } from 'lucide-react';
+import { useCall } from '../features/calls';
 
 export const PwaUpdateToast = () => {
   const [waitingWorker, setWaitingWorker] = useState(null);
   const [showToast, setShowToast] = useState(false);
+  const callContext = useCall();
+  const callState = callContext?.callState;
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
@@ -44,7 +47,12 @@ export const PwaUpdateToast = () => {
 
   const handleReload = () => {
     // Safety check: Defer reload if currently in an active audio/video call
-    if (callState && (callState.status === 'connected' || callState.status === 'calling')) {
+    if (
+      callState === 'connected' ||
+      callState === 'connecting' ||
+      callState === 'outgoing-ringing' ||
+      callState === 'incoming-ringing'
+    ) {
       alert('You are currently on a call. Update will be applied after your call ends.');
       return;
     }

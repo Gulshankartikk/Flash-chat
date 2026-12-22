@@ -25,6 +25,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useCall } from '../../features/calls';
 import { SaveToPocketSheet } from '../../features/pocket';
 import { AiSheet, AiConsentDialog, fetchChatSummary, useAiTask } from '../../features/ai';
+import api from '../../services/api';
 
 export const ChatWindow = ({ conversationId, onBack }) => {
   const navigate = useNavigate();

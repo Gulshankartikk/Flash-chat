@@ -5,6 +5,7 @@ import {
   Link as LinkIcon,
   Image as ImageIcon,
   Play,
+  Square,
   FileCheck,
   Music,
   Code2,
