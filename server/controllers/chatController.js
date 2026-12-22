@@ -4,6 +4,7 @@ const { z } = require('zod');
 const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const chatService = require('../services/chatService');
+const { revokeUserFromConversationRoom } = require('../sockets/socketHandler');
 
 const mediaTypes = new Set([
   'image',
@@ -220,6 +221,7 @@ const removeMember = async (req, res, next) => {
 
     conv.members = conv.members.filter((m) => String(m.user) !== String(userId));
     await conv.save();
+    revokeUserFromConversationRoom(userId, id);
 
     return res.status(200).json({ success: true, message: 'Member removed successfully.' });
   } catch (error) {
@@ -274,6 +276,7 @@ const leaveGroup = async (req, res, next) => {
       conv.members[0].role = 'admin';
     }
     await conv.save();
+    revokeUserFromConversationRoom(req.user._id, id);
 
     return res.status(200).json({ success: true, message: 'Left group successfully.' });
   } catch (error) {

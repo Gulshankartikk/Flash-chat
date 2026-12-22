@@ -157,6 +157,15 @@ messageSchema.index({ conversation: 1, createdAt: -1 });
 messageSchema.index({ chatId: 1, createdAt: -1 });
 messageSchema.index({ sender: 1, createdAt: -1 });
 
+// Atomic deduplication for client-generated message IDs within a conversation
+messageSchema.index(
+  { conversation: 1, clientId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { clientId: { $type: 'string', $gt: '' } }
+  }
+);
+
 // Full text search index
 messageSchema.index({ text: 'text' });
 

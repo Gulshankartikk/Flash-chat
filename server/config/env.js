@@ -14,7 +14,7 @@ const envSchema = z.object({
   // JWT Tokens
   JWT_ACCESS_SECRET: z.string().default('flash_chat_super_secure_access_secret_key_32_chars_min'),
   JWT_REFRESH_SECRET: z.string().default('flash_chat_super_secure_refresh_secret_key_32_chars_min'),
-  JWT_SECRET: z.string().optional().default('flash_chat_super_secure_access_secret_key_32_chars_min'),
+  JWT_SECRET: z.string().optional(),
   CLIENT_URL: z.string().default('http://localhost:5173'),
 
   // Google OAuth 2.0
@@ -84,13 +84,16 @@ if (!parsed.success) {
 
 const config = parsed.success ? parsed.data : envSchema.parse({});
 
-// Fail fast in production if default/insecure JWT secrets or missing database URI
+// Fail fast in production if default/insecure JWT or HMAC secrets are used
 if (config.NODE_ENV === 'production') {
+  const isInsecure = (val) => !val || val.includes('32_chars_min') || val.length < 32;
   if (
-    config.JWT_ACCESS_SECRET.includes('32_chars_min') ||
-    config.JWT_REFRESH_SECRET.includes('32_chars_min')
+    isInsecure(config.JWT_ACCESS_SECRET) ||
+    isInsecure(config.JWT_REFRESH_SECRET) ||
+    isInsecure(config.PHONE_HASH_SECRET) ||
+    (config.JWT_SECRET && config.JWT_SECRET.includes('32_chars_min'))
   ) {
-    throw new Error('Fatal: Insecure default JWT secrets detected in production. Set strong random keys.');
+    throw new Error('Fatal: Insecure or missing production secrets detected (JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, PHONE_HASH_SECRET). Set strong random keys (min 32 chars).');
   }
 }
 

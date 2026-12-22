@@ -4,6 +4,7 @@ const { upload, verifyUploadedFile } = require('../middleware/uploadMiddleware')
 const authMiddleware = require('../middleware/authMiddleware');
 const { uploadLimiter } = require('../middleware/rateLimiter');
 const mediaService = require('../services/mediaService');
+const MediaAsset = require('../models/MediaAsset');
 const logger = require('../utils/logger');
 
 /**
@@ -38,6 +39,15 @@ router.post('/', authMiddleware, uploadLimiter, upload.single('file'), verifyUpl
       resource_type: resourceType
     });
 
+    await MediaAsset.create({
+      publicId: uploaded.public_id,
+      owner: req.user._id,
+      resourceType: uploaded.resource_type || resourceType,
+      folder,
+      url: uploaded.url,
+      visibility: 'private'
+    });
+
     return res.status(200).json({
       success: true,
       url: uploaded.url,
@@ -70,6 +80,15 @@ router.post('/avatar', authMiddleware, upload.single('avatar'), verifyUploadedFi
       resource_type: 'image'
     });
 
+    await MediaAsset.create({
+      publicId: uploaded.public_id,
+      owner: req.user._id,
+      resourceType: uploaded.resource_type || 'image',
+      folder: 'flashchat/avatars',
+      url: uploaded.url,
+      visibility: 'public'
+    });
+
     return res.status(200).json({
       success: true,
       url: uploaded.url,
@@ -90,9 +109,28 @@ router.post('/avatar', authMiddleware, upload.single('avatar'), verifyUploadedFi
 router.delete('/:publicId', authMiddleware, uploadLimiter, async (req, res, next) => {
   try {
     const { publicId } = req.params;
-    const resourceType = req.query.resourceType || 'image';
+    const asset = await MediaAsset.findOne({ publicId }).lean();
 
+    if (!asset) {
+      return res.status(404).json({
+        success: false,
+        message: 'Media asset not found.'
+      });
+    }
+
+    const isOwner = String(asset.owner) === String(req.user._id);
+    const isAdmin = req.user.role === 'admin';
+    if (!isOwner && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not authorized to delete this media asset.'
+      });
+    }
+
+    const resourceType = req.query.resourceType || asset.resourceType || 'image';
     const result = await mediaService.deleteFile(publicId, resourceType);
+    await MediaAsset.deleteOne({ _id: asset._id });
+
     return res.status(200).json({
       success: true,
       message: 'Media deleted successfully',

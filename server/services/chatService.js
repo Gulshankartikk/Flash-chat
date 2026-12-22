@@ -4,6 +4,7 @@ const Conversation = require('../models/Conversation');
 const Message = require('../models/Message');
 const User = require('../models/User');
 const Contact = require('../models/Contact');
+const Block = require('../models/Block');
 const { buildPhoneSearchQuery, normalizePhone } = require('../utils/phoneUtils');
 
 class ChatService {
@@ -182,6 +183,40 @@ class ChatService {
       throw new Error('Only admins can send messages in this group.');
     }
 
+    // Block enforcement for existing direct conversations
+    if (conversation.type === 'direct') {
+      const otherMember = conversation.members.find(
+        (m) => String(m.user) !== String(senderId)
+      );
+      if (otherMember) {
+        const blocked = await Block.exists({
+          $or: [
+            { blocker: senderId, blocked: otherMember.user },
+            { blocker: otherMember.user, blocked: senderId }
+          ]
+        });
+        if (blocked) {
+          throw new Error('Cannot send messages to a blocked user.');
+        }
+      }
+    }
+
+    // Validate replyTo belongs to this exact conversation to prevent cross-conversation leaks
+    if (replyTo) {
+      if (!mongoose.Types.ObjectId.isValid(replyTo)) {
+        throw new Error('Invalid reply message reference.');
+      }
+      const replyMsg = await Message.findById(replyTo).select('_id conversation');
+      if (!replyMsg || String(replyMsg.conversation) !== String(conversationId)) {
+        throw new Error('Referenced reply message does not belong to this conversation.');
+      }
+    }
+
+    // Validate forwardedFrom message is accessible to the sender
+    if (forwardedFrom) {
+      await this.getAuthorizedMessage(senderId, forwardedFrom);
+    }
+
     // Deduplicate by clientId if present
     if (clientId) {
       const existingMsg = await Message.findOne({
@@ -199,40 +234,61 @@ class ChatService {
       expiresAt = new Date(Date.now() + conversation.disappearAfter * 1000);
     }
 
-    // Create message document
-    const message = await Message.create({
-      conversation: conversationId,
-      chatId: conversationId,
-      sender: senderId,
-      type,
-      text: text ? text.trim() : '',
-      media: Array.isArray(media) ? media : [],
-      location: location || undefined,
-      poll: poll || undefined,
-      contact: contact || undefined,
-      replyTo: replyTo || undefined,
-      forwardedFrom: forwardedFrom || undefined,
-      sharedRef: sharedRef || undefined,
-      snapshot: snapshot || undefined,
-      clientId: clientId || undefined,
-      expiresAt,
-      deliveredTo: [{ user: senderId, at: new Date() }],
-      readBy: [{ user: senderId, at: new Date() }]
-    });
+    // Create message document (handle atomic duplicate clientId race via E11000)
+    let message;
+    try {
+      message = await Message.create({
+        conversation: conversationId,
+        chatId: conversationId,
+        sender: senderId,
+        type,
+        text: text ? text.trim() : '',
+        media: Array.isArray(media) ? media : [],
+        location: location || undefined,
+        poll: poll || undefined,
+        contact: contact || undefined,
+        replyTo: replyTo || undefined,
+        forwardedFrom: forwardedFrom || undefined,
+        sharedRef: sharedRef || undefined,
+        snapshot: snapshot || undefined,
+        clientId: clientId || undefined,
+        expiresAt,
+        deliveredTo: [{ user: senderId, at: new Date() }],
+        readBy: [{ user: senderId, at: new Date() }]
+      });
+    } catch (err) {
+      if (err && err.code === 11000 && clientId) {
+        const existingMsg = await Message.findOne({
+          conversation: { $eq: conversationId },
+          clientId: { $eq: clientId }
+        })
+          .populate('sender', '_id name username avatar')
+          .populate('replyTo', '_id sender text type media')
+          .lean();
+        if (existingMsg) return existingMsg;
+      }
+      throw err;
+    }
 
-    // Update conversation's lastMessage and increment unread for all other members
-    const memberUpdates = {};
+    // Update conversation's lastMessage and atomically increment unread for all other members
+    const unreadIncrements = {};
     conversation.members.forEach((m, idx) => {
       if (String(m.user) !== String(senderId)) {
-        memberUpdates[`members.${idx}.unreadCount`] = (m.unreadCount || 0) + 1;
+        unreadIncrements[`members.${idx}.unreadCount`] = 1;
       }
     });
 
-    await Conversation.findOneAndUpdate({ _id: { $eq: conversationId } }, {
-      lastMessage: message._id,
-      updatedAt: new Date(),
-      $set: memberUpdates
-    });
+    const convUpdate = {
+      $set: {
+        lastMessage: message._id,
+        updatedAt: new Date()
+      }
+    };
+    if (Object.keys(unreadIncrements).length > 0) {
+      convUpdate.$inc = unreadIncrements;
+    }
+
+    await Conversation.findOneAndUpdate({ _id: { $eq: conversationId } }, convUpdate);
 
     // Return populated message
     return Message.findById(message._id)

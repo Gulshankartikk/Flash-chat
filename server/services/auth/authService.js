@@ -11,6 +11,9 @@ const googleClient = new OAuth2Client(
   config.GOOGLE_REDIRECT_URI
 );
 
+const JWT_ISSUER = 'flash-chat';
+const JWT_AUDIENCE = 'flash-chat-api';
+
 class AuthService {
   /**
    * Generate short-lived Access Token (15 minutes)
@@ -18,9 +21,10 @@ class AuthService {
    * @returns {string}
    */
   generateAccessToken(userId) {
-    const secret = config.JWT_ACCESS_SECRET || config.JWT_SECRET;
-    return jwt.sign({ id: userId, type: 'access' }, secret, {
-      expiresIn: '15m'
+    return jwt.sign({ id: userId, type: 'access' }, config.JWT_ACCESS_SECRET, {
+      expiresIn: '15m',
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE
     });
   }
 
@@ -30,30 +34,47 @@ class AuthService {
    * @returns {string}
    */
   generateRefreshToken(userId) {
-    const secret = config.JWT_REFRESH_SECRET || (config.JWT_SECRET + '_refresh');
-    return jwt.sign({ id: userId, type: 'refresh' }, secret, {
-      expiresIn: '7d'
+    return jwt.sign({ id: userId, type: 'refresh' }, config.JWT_REFRESH_SECRET, {
+      expiresIn: '7d',
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE
     });
   }
 
   /**
-   * Verify Access Token
+   * Verify Access Token strictly (secret, issuer, audience, and type)
    * @param {string} token
    * @returns {object}
    */
   verifyAccessToken(token) {
-    const secret = config.JWT_ACCESS_SECRET || config.JWT_SECRET;
-    return jwt.verify(token, secret);
+    const decoded = jwt.verify(token, config.JWT_ACCESS_SECRET, {
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE
+    });
+    if (decoded?.type !== 'access') {
+      const err = new Error('Invalid token type: access token required.');
+      err.name = 'JsonWebTokenError';
+      throw err;
+    }
+    return decoded;
   }
 
   /**
-   * Verify Refresh Token
+   * Verify Refresh Token strictly (secret, issuer, audience, and type)
    * @param {string} token
    * @returns {object}
    */
   verifyRefreshToken(token) {
-    const secret = config.JWT_REFRESH_SECRET || (config.JWT_SECRET + '_refresh');
-    return jwt.verify(token, secret);
+    const decoded = jwt.verify(token, config.JWT_REFRESH_SECRET, {
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE
+    });
+    if (decoded?.type !== 'refresh') {
+      const err = new Error('Invalid token type: refresh token required.');
+      err.name = 'JsonWebTokenError';
+      throw err;
+    }
+    return decoded;
   }
 
   /**

@@ -1,7 +1,8 @@
-const jwt = require('jsonwebtoken');
 const { createAdapter } = require('@socket.io/redis-adapter');
 const config = require('../config/env');
 const redisClient = require('../config/redis');
+const redisService = require('../services/redisService');
+const authService = require('../services/auth/authService');
 const User = require('../models/User');
 const Conversation = require('../models/Conversation');
 const chatService = require('../services/chatService');
@@ -129,10 +130,10 @@ const initSocketIO = (io) => {
         return next(new Error('Authentication required for socket connection.'));
       }
 
-      const accessSecret = config.JWT_ACCESS_SECRET || config.JWT_SECRET;
-      const decoded = jwt.verify(token, accessSecret);
-      if (decoded?.type === 'refresh') {
-        return next(new Error('Refresh tokens cannot be used for socket authentication.'));
+      const decoded = authService.verifyAccessToken(token);
+      const isRevoked = await redisService.isTokenBlacklisted(token);
+      if (isRevoked) {
+        return next(new Error('Session has been revoked. Please log in again.'));
       }
 
       const userIdFromToken = decoded.id || decoded.userId;
@@ -542,9 +543,32 @@ const initSocketIO = (io) => {
   return io;
 };
 
+/**
+ * Immediately revoke a user's active sockets from a conversation room
+ * (e.g. after group removal or leave). Works across Redis adapter clusters.
+ */
+const revokeUserFromConversationRoom = (userId, conversationId) => {
+  if (!ioInstance || !userId || !conversationId) return;
+  const userRoom = `user:${String(userId)}`;
+  const convRoom = `conv:${String(conversationId)}`;
+  try {
+    if (typeof ioInstance.in === 'function') {
+      ioInstance.in(userRoom).socketsLeave(convRoom);
+    }
+    if (typeof ioInstance.to === 'function') {
+      ioInstance.to(userRoom).emit('conversation:removed', {
+        conversationId: String(conversationId)
+      });
+    }
+  } catch (err) {
+    logger.warn({ err: err.message, userId, conversationId }, 'Failed to revoke user from socket conversation room');
+  }
+};
+
 module.exports = {
   initSocketIO,
   getIO: () => ioInstance,
+  revokeUserFromConversationRoom,
   onlineUserSockets,
   trackUserPresenceConnect,
   trackUserPresenceDisconnect,

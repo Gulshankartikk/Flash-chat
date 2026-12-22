@@ -137,6 +137,12 @@ const sendOtp = async (arg1, arg2) => {
     }
   }
 
+  if (!delivered && config.NODE_ENV === 'production') {
+    await redis.del(redisKey);
+    await redis.del(cooldownKey);
+    throw new Error(`Failed to deliver OTP via ${type}. Please try again later.`);
+  }
+
   return {
     success: true,
     message: delivered ? `OTP sent via ${type}` : `OTP generated (Check terminal in dev mode)`,

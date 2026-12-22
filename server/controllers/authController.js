@@ -74,8 +74,11 @@ const googleAuthSchema = z.object({
   deviceId: z.string().optional()
 });
 
+const hashRefreshToken = (token) =>
+  crypto.createHash('sha256').update(String(token)).digest('hex');
+
 /**
- * Helper to record device session metadata uniformly
+ * Helper to record device session metadata uniformly (stores SHA-256 hash of refresh token)
  */
 const recordUserSession = (user, req, refreshToken, customDeviceId = null) => {
   const deviceId = customDeviceId || req.body?.deviceId || crypto.randomUUID();
@@ -84,7 +87,7 @@ const recordUserSession = (user, req, refreshToken, customDeviceId = null) => {
 
   if (!user.refreshTokens) user.refreshTokens = [];
   user.refreshTokens.push({
-    token: refreshToken,
+    token: hashRefreshToken(refreshToken),
     deviceId,
     deviceInfo,
     ipAddress,
@@ -264,8 +267,18 @@ const refreshToken = async (req, res, next) => {
       });
     }
 
+    const tokenHash = hashRefreshToken(token);
+    const isHashRevoked = await redis.isTokenBlacklisted(tokenHash);
+    if (isHashRevoked) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_REVOKED',
+        message: 'Refresh token has been revoked. Please log in again.'
+      });
+    }
+
     const sessionIndex = user.refreshTokens
-      ? user.refreshTokens.findIndex((s) => s.token === token)
+      ? user.refreshTokens.findIndex((s) => s.token === tokenHash)
       : -1;
 
     if (sessionIndex === -1) {
@@ -290,8 +303,9 @@ const refreshToken = async (req, res, next) => {
 
     // Blacklist previous refresh token for 1 hour to prevent replay attacks
     await redis.blacklistToken(token, 3600);
+    await redis.blacklistToken(tokenHash, 3600);
 
-    user.refreshTokens[sessionIndex].token = newRefreshToken;
+    user.refreshTokens[sessionIndex].token = hashRefreshToken(newRefreshToken);
     user.refreshTokens[sessionIndex].lastActiveAt = new Date();
     user.refreshTokens[sessionIndex].ipAddress = req.ip || req.connection?.remoteAddress || '';
     await user.save();
@@ -350,15 +364,16 @@ const revokeOtherSessions = async (req, res, next) => {
     }
 
     const currentToken = req.cookies.refreshToken;
+    const currentHash = currentToken ? hashRefreshToken(currentToken) : null;
     const otherTokens = (user.refreshTokens || [])
-      .filter((s) => s.token !== currentToken)
+      .filter((s) => s.token !== currentHash)
       .map((s) => s.token);
 
     for (const t of otherTokens) {
       await redis.blacklistToken(t, 7 * 24 * 3600);
     }
 
-    user.refreshTokens = (user.refreshTokens || []).filter((s) => s.token === currentToken);
+    user.refreshTokens = (user.refreshTokens || []).filter((s) => s.token === currentHash);
     await user.save();
 
     return res.status(200).json({
@@ -452,6 +467,7 @@ const getSessions = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id).select('refreshTokens');
     const currentToken = req.cookies.refreshToken;
+    const currentHash = currentToken ? hashRefreshToken(currentToken) : null;
 
     const sessions = (user?.refreshTokens || []).map((s) => ({
       id: s._id,
@@ -460,7 +476,7 @@ const getSessions = async (req, res, next) => {
       ipAddress: s.ipAddress || '',
       lastActiveAt: s.lastActiveAt || s.createdAt,
       createdAt: s.createdAt,
-      isCurrent: s.token === currentToken
+      isCurrent: Boolean(currentHash) && s.token === currentHash
     }));
 
     return res.status(200).json({
@@ -478,15 +494,22 @@ const getSessions = async (req, res, next) => {
 const logout = async (req, res, next) => {
   try {
     const currentToken = req.cookies.refreshToken;
+    const currentHash = currentToken ? hashRefreshToken(currentToken) : null;
     if (currentToken) {
       await redis.blacklistToken(currentToken, 7 * 24 * 3600);
+      await redis.blacklistToken(currentHash, 7 * 24 * 3600);
+    }
+
+    // Immediately revoke current access token for its 15m TTL
+    if (req.token) {
+      await redis.blacklistToken(req.token, 15 * 60);
     }
 
     if (req.user && req.user._id) {
       await User.findByIdAndUpdate(req.user._id, {
         isOnline: false,
         lastSeen: new Date(),
-        ...(currentToken ? { $pull: { refreshTokens: { token: currentToken } } } : {})
+        ...(currentHash ? { $pull: { refreshTokens: { token: currentHash } } } : {})
       });
     }
 

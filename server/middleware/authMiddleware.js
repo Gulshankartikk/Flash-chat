@@ -1,5 +1,5 @@
-const jwt = require('jsonwebtoken');
-const config = require('../config/env');
+const authService = require('../services/auth/authService');
+const redisService = require('../services/redisService');
 const User = require('../models/User');
 
 const authMiddleware = async (req, res, next) => {
@@ -24,10 +24,8 @@ const authMiddleware = async (req, res, next) => {
     }
 
     let decoded = null;
-    const accessSecret = config.JWT_ACCESS_SECRET || config.JWT_SECRET;
-
     try {
-      decoded = jwt.verify(token, accessSecret);
+      decoded = authService.verifyAccessToken(token);
     } catch (err) {
       if (err.name === 'TokenExpiredError') {
         return res.status(401).json({
@@ -36,15 +34,20 @@ const authMiddleware = async (req, res, next) => {
           message: 'Access token expired. Please refresh token.'
         });
       }
-      try {
-        decoded = jwt.verify(token, config.JWT_SECRET);
-      } catch (legacyErr) {
-        return res.status(401).json({
-          success: false,
-          code: 'INVALID_TOKEN',
-          message: 'Invalid authorization token.'
-        });
-      }
+      return res.status(401).json({
+        success: false,
+        code: 'INVALID_TOKEN',
+        message: 'Invalid authorization token.'
+      });
+    }
+
+    const isRevoked = await redisService.isTokenBlacklisted(token);
+    if (isRevoked) {
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_REVOKED',
+        message: 'Session has been revoked. Please log in again.'
+      });
     }
 
     const user = await User.findById(decoded.id).select('-passwordHash').lean();
@@ -92,21 +95,20 @@ const optionalAuth = async (req, res, next) => {
     }
 
     let decoded = null;
-    const accessSecret = config.JWT_ACCESS_SECRET || config.JWT_SECRET;
-
     try {
-      decoded = jwt.verify(token, accessSecret);
+      decoded = authService.verifyAccessToken(token);
     } catch (_) {
-      try {
-        decoded = jwt.verify(token, config.JWT_SECRET);
-      } catch (_) {}
+      decoded = null;
     }
 
     if (decoded?.id) {
-      const user = await User.findById(decoded.id).select('-passwordHash').lean();
-      if (user) {
-        req.user = user;
-        req.token = token;
+      const isRevoked = await redisService.isTokenBlacklisted(token);
+      if (!isRevoked) {
+        const user = await User.findById(decoded.id).select('-passwordHash').lean();
+        if (user) {
+          req.user = user;
+          req.token = token;
+        }
       }
     }
 
