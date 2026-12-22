@@ -189,7 +189,7 @@ const registerCallHandlers = (io, socket, { onlineUserSockets }) => {
           ringTimeouts.delete(String(call._id));
           const currentCall = await Call.findById(call._id);
           if (currentCall && currentCall.status === 'ringing') {
-            await callService.endCall(call._id, userId, 'missed');
+            await callService._endCallInternal(call._id, 'missed');
 
             // Notify caller & participants
             io.to(`call:${call._id}`).emit('call:missed', { callId: call._id });
@@ -460,7 +460,7 @@ const handleCallDisconnect = async (io, userId) => {
         const currentActive = await callService.getActiveCall(userId);
         if (String(currentActive) === String(activeCallId)) {
           logger.info({ userId, activeCallId }, 'Grace period expired, ending active call');
-          const endedCall = await callService.endCall(activeCallId, userId, 'disconnected');
+          const endedCall = await callService._endCallInternal(activeCallId, 'disconnected');
           if (endedCall) {
             io.to(`call:${activeCallId}`).emit('call:ended', {
               callId: activeCallId,

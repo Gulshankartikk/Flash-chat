@@ -23,14 +23,27 @@ registerRoute(
   })
 );
 
-// 4. Cache Images & Avatars (Cloudinary, DiceBear, Unsplash)
+// Explicit allowlist of genuinely public, non-personalized GET API endpoints
+const PUBLIC_API_ALLOWLIST = [/^\/api\/health$/, /^\/api\/ready$/];
+const isPublicApiGet = (url, request) => {
+  if (request.method !== 'GET') return false;
+  if (request.headers && request.headers.get('authorization')) return false;
+  return PUBLIC_API_ALLOWLIST.some((pattern) => pattern.test(url.pathname));
+};
+
+// 4. Cache Public Images & Avatars only (exclude private API/upload media & auth requests)
 registerRoute(
-  ({ request, url }) =>
-    request.destination === 'image' ||
-    ['https://res.cloudinary.com', 'https://cloudinary.com'].includes(url.origin) ||
-    ['https://api.dicebear.com', 'https://dicebear.com'].includes(url.origin),
+  ({ request, url }) => {
+    if (request.headers && request.headers.get('authorization')) return false;
+    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) return false;
+    return (
+      request.destination === 'image' ||
+      ['https://res.cloudinary.com', 'https://cloudinary.com'].includes(url.origin) ||
+      ['https://api.dicebear.com', 'https://dicebear.com'].includes(url.origin)
+    );
+  },
   new CacheFirst({
-    cacheName: 'flash-images',
+    cacheName: 'flash-public-images-v2',
     plugins: [
       new CacheableResponsePlugin({ statuses: [0, 200] }),
       new ExpirationPlugin({ maxEntries: 100, maxAgeSeconds: 60 * 60 * 24 * 14 })
@@ -38,21 +51,31 @@ registerRoute(
   })
 );
 
-// 5. Safe Public API GET Caching (e.g. explore feeds, public profiles)
+// 5. Explicit Public API GET Caching ONLY (never cache private/authenticated endpoints)
 registerRoute(
-  ({ url, request }) =>
-    url.pathname.startsWith('/api/') &&
-    !isDenylisted(url, request) &&
-    request.method === 'GET',
+  ({ url, request }) => isPublicApiGet(url, request) && !isDenylisted(url, request),
   new NetworkFirst({
-    cacheName: 'flash-api-cache',
+    cacheName: 'flash-public-api-v2',
     networkTimeoutSeconds: 3,
     plugins: [
       new CacheableResponsePlugin({ statuses: [200] }),
-      new ExpirationPlugin({ maxEntries: 50, maxAgeSeconds: 60 * 5 }) // 5 minutes TTL
+      new ExpirationPlugin({ maxEntries: 20, maxAgeSeconds: 60 })
     ]
   })
 );
+
+// Clean up legacy broad private caches on service worker activation
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((k) => k === 'flash-api-cache' || k === 'flash-images')
+          .map((k) => caches.delete(k))
+      )
+    )
+  );
+});
 
 // 6. Offline Navigation Fallback
 const navigationHandler = createHandlerBoundToURL('/index.html');
@@ -78,7 +101,7 @@ self.addEventListener('message', (event) => {
       caches.keys().then((keys) => {
         return Promise.all(
           keys
-            .filter((k) => k.includes('flash-api') || k.includes('flash-images'))
+            .filter((k) => k.includes('flash-api') || k.includes('flash-public-api') || k.includes('flash-images') || k.includes('flash-public-images'))
             .map((k) => caches.delete(k))
         );
       })

@@ -133,7 +133,7 @@ class CallService {
   }
 
   /**
-   * Decline an incoming call
+   * Decline an incoming call (participant-authorized, state-checked)
    */
   async declineCall(callId, userId, reason = 'declined') {
     const call = await Call.findById(callId);
@@ -142,11 +142,16 @@ class CallService {
     const participant = call.participants.find(
       (p) => String(p.user) === String(userId)
     );
-
-    if (participant) {
-      participant.status = reason === 'busy' ? 'declined' : 'declined';
-      participant.leftAt = new Date();
+    if (!participant) {
+      throw new Error('User is not a participant in this call.');
     }
+
+    if (['ended', 'declined', 'missed', 'busy'].includes(call.status)) {
+      return call;
+    }
+
+    participant.status = 'declined';
+    participant.leftAt = new Date();
 
     // In 1:1 call, if callee declines or is busy, call ends immediately
     if (!call.isGroup) {
@@ -154,11 +159,8 @@ class CallService {
       call.endedAt = new Date();
       call.endReason = reason;
 
-      // Clear caller active state
       await this.clearActiveCall(call.caller);
       await this.clearActiveCall(userId);
-
-      // Insert system message for declined/busy call
       await this.insertCallSystemMessage(call, reason);
     } else {
       // In group call, check if everyone declined or left
@@ -185,47 +187,71 @@ class CallService {
   }
 
   /**
-   * End a call
+   * End a call (participant-authorized, atomic terminal transition)
    */
   async endCall(callId, userId, reason = 'completed') {
     const call = await Call.findById(callId);
     if (!call) return null;
 
-    if (call.status === 'ended') {
-      return call;
+    const isAuthorized =
+      String(call.caller) === String(userId) ||
+      call.participants.some((p) => String(p.user) === String(userId));
+    if (!isAuthorized) {
+      throw new Error('User is not a participant in this call.');
     }
 
-    // Calculate duration in seconds
+    return this._endCallInternal(callId, reason);
+  }
+
+  /**
+   * Internal restricted method for ring timeouts / disconnect grace expiry / authorized endCall
+   */
+  async _endCallInternal(callId, reason = 'completed') {
+    const existing = await Call.findById(callId).select('answeredAt status participants caller conversation type').lean();
+    if (!existing) return null;
+    if (['ended', 'declined', 'missed', 'busy'].includes(existing.status)) {
+      return Call.findById(callId);
+    }
+
     let duration = 0;
-    if (call.answeredAt) {
-      duration = Math.max(0, Math.floor((Date.now() - new Date(call.answeredAt).getTime()) / 1000));
+    if (existing.answeredAt) {
+      duration = Math.max(0, Math.floor((Date.now() - new Date(existing.answeredAt).getTime()) / 1000));
     }
 
-    call.status = 'ended';
-    call.endedAt = new Date();
-    call.duration = duration;
-    call.endReason = reason;
+    // Atomic state transition prevents duplicate terminal system messages
+    const transitioned = await Call.findOneAndUpdate(
+      { _id: callId, status: { $in: ['ringing', 'ongoing'] } },
+      {
+        $set: {
+          status: 'ended',
+          endedAt: new Date(),
+          duration,
+          endReason: reason
+        }
+      },
+      { new: true }
+    );
 
-    // Update participants
-    call.participants.forEach((p) => {
+    if (!transitioned) {
+      return Call.findById(callId);
+    }
+
+    transitioned.participants.forEach((p) => {
       if (p.status === 'joined' || p.status === 'ringing') {
         p.status = 'left';
         p.leftAt = new Date();
       }
     });
+    await transitioned.save();
 
-    await call.save();
-
-    // Clear active call state in Redis for all participants
-    for (const p of call.participants) {
+    for (const p of transitioned.participants) {
       await this.clearActiveCall(p.user);
     }
-    await this.clearActiveCall(call.caller);
+    await this.clearActiveCall(transitioned.caller);
 
-    // Insert system message into conversation
-    await this.insertCallSystemMessage(call, reason, duration);
+    await this.insertCallSystemMessage(transitioned, reason, duration);
 
-    return await Call.findById(call._id)
+    return await Call.findById(transitioned._id)
       .populate('caller', '_id name username avatar')
       .populate('participants.user', '_id name username avatar isOnline lastSeen')
       .populate('conversation', '_id name avatar type');

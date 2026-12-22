@@ -146,6 +146,7 @@ const initSocketIO = (io) => {
       }
 
       socket.user = user;
+      socket.sessionId = decoded.sid || null;
       next();
     } catch (err) {
       logger.warn({ err: err.message }, 'Socket.IO authentication failed');
@@ -164,8 +165,11 @@ const initSocketIO = (io) => {
     onlineUserSockets.get(userId).add(socket.id);
     await trackUserPresenceConnect(userId);
 
-    // 1. Join personal room "user:<id>"
+    // 1. Join personal room "user:<id>" and session room "session:<sid>"
     socket.join(`user:${userId}`);
+    if (socket.sessionId) {
+      socket.join(`session:${socket.sessionId}`);
+    }
 
     // 2. Join all user conversation rooms "conv:<id>"
     try {
@@ -565,10 +569,32 @@ const revokeUserFromConversationRoom = (userId, conversationId) => {
   }
 };
 
+/**
+ * Immediately disconnect active sockets for a single session (if sessionId given)
+ * or all sessions of a user (logoutAll / password reset).
+ */
+const revokeUserSessionSockets = (userId, sessionId = null) => {
+  if (!ioInstance || !userId) return;
+  const targetRoom = sessionId ? `session:${String(sessionId)}` : `user:${String(userId)}`;
+  try {
+    if (typeof ioInstance.to === 'function') {
+      ioInstance.to(targetRoom).emit('session:revoked', {
+        reason: 'Your session has been revoked. Please log in again.'
+      });
+    }
+    if (typeof ioInstance.in === 'function') {
+      ioInstance.in(targetRoom).disconnectSockets(true);
+    }
+  } catch (err) {
+    logger.warn({ err: err.message, userId, sessionId }, 'Failed to revoke socket session');
+  }
+};
+
 module.exports = {
   initSocketIO,
   getIO: () => ioInstance,
   revokeUserFromConversationRoom,
+  revokeUserSessionSockets,
   onlineUserSockets,
   trackUserPresenceConnect,
   trackUserPresenceDisconnect,

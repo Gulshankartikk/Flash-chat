@@ -11,7 +11,7 @@
     "test:integration": "node -e \"require('./tests/integration/authUsersChatsSocial.test.js').runAuthUsersChatsSocialTests(); require('./tests/integration/pocketAiPushOps.test.js').runPocketAiPushOpsTests();\"",
     "test:sockets": "node tests/sockets/socketAndSignaling.test.js",
     "vapid": "node -e \"const wp=require('web-push'); const k=wp.generateVAPIDKeys(); console.log('\\n=== FLASH CHAT VAPID KEYPAIR ===\\nVAPID_PUBLIC_KEY=' + k.publicKey + '\\nVAPID_PRIVATE_KEY=' + k.privateKey + '\\n');\"",
-    "lint": "node -e \"console.log('Server lint check passed.')\"",
+    "lint": "node scripts/lintCheck.js",
     "format": "node -e \"console.log('Server format check passed.')\""
   },
   "dependencies": {

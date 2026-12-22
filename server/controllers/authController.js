@@ -74,6 +74,8 @@ const googleAuthSchema = z.object({
   deviceId: z.string().optional()
 });
 
+const { revokeUserSessionSockets } = require('../sockets/socketHandler');
+
 const hashRefreshToken = (token) =>
   crypto.createHash('sha256').update(String(token)).digest('hex');
 
@@ -297,18 +299,37 @@ const refreshToken = async (req, res, next) => {
       });
     }
 
-    // Rotate tokens
-    const newAccessToken = authService.generateAccessToken(user._id);
-    const newRefreshToken = authService.generateRefreshToken(user._id);
+    // Atomic compare-and-replace rotation so only one concurrent request can consume tokenHash
+    const sessionSid = decoded.sid || crypto.randomUUID();
+    const newAccessToken = authService.generateAccessToken(user._id, sessionSid);
+    const newRefreshToken = authService.generateRefreshToken(user._id, sessionSid);
+    const newTokenHash = hashRefreshToken(newRefreshToken);
+    const ipAddress = req.ip || req.connection?.remoteAddress || '';
+
+    const rotatedUser = await User.findOneAndUpdate(
+      { _id: user._id, 'refreshTokens.token': tokenHash },
+      {
+        $set: {
+          'refreshTokens.$.token': newTokenHash,
+          'refreshTokens.$.lastActiveAt': new Date(),
+          'refreshTokens.$.ipAddress': ipAddress
+        }
+      },
+      { new: true }
+    );
+
+    if (!rotatedUser) {
+      // Another concurrent request already rotated or revoked this token
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_ALREADY_ROTATED',
+        message: 'Refresh token was already rotated. Please retry with the latest session.'
+      });
+    }
 
     // Blacklist previous refresh token for 1 hour to prevent replay attacks
     await redis.blacklistToken(token, 3600);
     await redis.blacklistToken(tokenHash, 3600);
-
-    user.refreshTokens[sessionIndex].token = hashRefreshToken(newRefreshToken);
-    user.refreshTokens[sessionIndex].lastActiveAt = new Date();
-    user.refreshTokens[sessionIndex].ipAddress = req.ip || req.connection?.remoteAddress || '';
-    await user.save();
 
     res.cookie('refreshToken', newRefreshToken, authService.getRefreshCookieOptions());
 
@@ -511,6 +532,7 @@ const logout = async (req, res, next) => {
         lastSeen: new Date(),
         ...(currentHash ? { $pull: { refreshTokens: { token: currentHash } } } : {})
       });
+      revokeUserSessionSockets(req.user._id, req.sessionId || null);
     }
 
     const isProd = config.NODE_ENV === 'production';
@@ -553,6 +575,7 @@ const logoutAll = async (req, res, next) => {
         lastSeen: new Date(),
         refreshTokens: []
       });
+      revokeUserSessionSockets(req.user._id);
     }
 
     const isProd = config.NODE_ENV === 'production';

@@ -61,6 +61,7 @@ const authMiddleware = async (req, res, next) => {
 
     req.user = user;
     req.token = token;
+    req.sessionId = decoded.sid || null;
     next();
   } catch (error) {
     if (error.name === 'TokenExpiredError') {

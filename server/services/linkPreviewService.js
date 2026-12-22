@@ -93,6 +93,9 @@ const linkPreviewService = {
 
         if (response.status >= 300 && response.status < 400) {
           const location = response.headers.get('location');
+          if (response.body && typeof response.body.cancel === 'function') {
+            await response.body.cancel().catch(() => {});
+          }
           if (!location) {
             break;
           }
@@ -106,10 +109,12 @@ const linkPreviewService = {
         break;
       }
 
-      clearTimeout(timeoutId);
-
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+        clearTimeout(timeoutId);
+        if (response.body && typeof response.body.cancel === 'function') {
+          await response.body.cancel().catch(() => {});
+        }
         // Not HTML, return generic info
         const simpleResult = {
           title: currentUrl.hostname,
@@ -123,7 +128,7 @@ const linkPreviewService = {
         return simpleResult;
       }
 
-      // Stream response body and abort once MAX_BYTES is reached
+      // Stream response body and abort once MAX_BYTES is reached (overall deadline stays active)
       const chunks = [];
       let receivedBytes = 0;
       if (response.body && typeof response.body.getReader === 'function') {
@@ -141,10 +146,7 @@ const linkPreviewService = {
           }
         }
       } else {
-        const buffer = await response.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
-        chunks.push(bytes.byteLength > MAX_BYTES ? bytes.subarray(0, MAX_BYTES) : bytes);
-        receivedBytes = chunks[0].byteLength;
+        throw new Error('Streaming response body unavailable for link preview.');
       }
 
       const merged = new Uint8Array(receivedBytes);
@@ -155,11 +157,12 @@ const linkPreviewService = {
       }
       html = new TextDecoder('utf-8').decode(merged);
     } catch (fetchErr) {
-      clearTimeout(timeoutId);
       if (fetchErr.name === 'AbortError') {
         throw new Error('Link preview request timed out (5s limit).');
       }
       throw fetchErr;
+    } finally {
+      clearTimeout(timeoutId);
     }
 
     // 4. Extract OpenGraph & HTML meta tags

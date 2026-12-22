@@ -933,15 +933,24 @@ export const useChatStore = create((set, get) => ({
         const nextConversations = (state.conversations || []).filter(
           (c) => String(c._id) !== targetId
         );
+        const nextChats = Array.isArray(state.chats)
+          ? state.chats.filter((c) => String(c._id) !== targetId)
+          : state.chats;
         const nextActive =
           state.activeConversation && String(state.activeConversation._id) === targetId
             ? null
             : state.activeConversation;
+        const nextActiveChat =
+          state.activeChat && String(state.activeChat._id) === targetId
+            ? null
+            : state.activeChat;
         const nextMessages = { ...(state.messagesByConv || {}) };
         delete nextMessages[targetId];
         return {
           conversations: nextConversations,
+          ...(Array.isArray(state.chats) ? { chats: nextChats } : {}),
           activeConversation: nextActive,
+          ...(state.activeChat !== undefined ? { activeChat: nextActiveChat } : {}),
           messagesByConv: nextMessages
         };
       });
