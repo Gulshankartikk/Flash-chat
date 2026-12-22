@@ -164,11 +164,10 @@ messageSchema.index({ text: 'text' });
 messageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 // Pre-save hook to ensure chatId is synced with conversation
-messageSchema.pre('save', function (next) {
+messageSchema.pre('save', function () {
   if (this.conversation && !this.chatId) {
     this.chatId = this.conversation;
   }
-  next();
 });
 
 module.exports = mongoose.model('Message', messageSchema);
